@@ -66,6 +66,7 @@ const PRESSURE_ITERATIONS = 2; // Jacobi iterations (keep even!) // default 6
 const VOLUME_WORLD_SIZE_X = 12;
 const VOLUME_WORLD_SIZE_Y = 12;
 const VOLUME_WORLD_SIZE_Z = 24;
+// 体积盒子对角线长度
 const VOLUME_WORLD_SIZE_DIAGONAL = Math.sqrt(
   VOLUME_WORLD_SIZE_X ** 2 +
     VOLUME_WORLD_SIZE_Y ** 2 +
@@ -78,12 +79,16 @@ const uVolumeWorldSize = uniform(
     VOLUME_WORLD_SIZE_Z,
   ),
 );
+// TODO 这里做什么用
 const TEXEL_X = 1 / GRID_SIZE_X;
 const TEXEL_Y = 1 / GRID_SIZE_Y;
 const TEXEL_Z = 1 / GRID_SIZE_Z;
 
-let renderer, scene, camera, controls;
-let volumetricMesh, teapot, keyLight, pointLight;
+let renderer: THREE.WebGPURenderer,
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  controls: OrbitControls;
+let volumetricMesh, teapot, keyLight, pointLight: THREE.PointLight;
 let renderPipeline;
 let denoiseStrength;
 let params;
@@ -92,12 +97,18 @@ let uKeyLightPos;
 let teapotVerticesBuffer, vertexCount;
 const prevTeapotPos = new THREE.Vector3();
 
-// sim textures
-let velTexA, velTexB; // velocity field (xyz)
-let dyeTexA, dyeTexB; // x = density (smoke), y = temperature (fire)
-let divTex; // divergence
+// sim textures 模拟纹理
+// 速度纹理
+let velTexA: THREE.Storage3DTexture, velTexB: THREE.Storage3DTexture; // velocity field (xyz)
+let dyeTexA: THREE.Storage3DTexture, dyeTexB: THREE.Storage3DTexture; // x = density (smoke), y = temperature (fire)
+// 散度纹理
+let divTex: THREE.Storage3DTexture; // divergence
+// 用于流体模拟的压力纹理
 let pressTexA, pressTexB; // pressure (Jacobi ping-pong)
-let dyeTexNode, dyeTexWriteNode, curlNoiseTex, curlNoiseTexNode;
+let dyeTexNode,
+  dyeTexWriteNode,
+  curlNoiseTex: THREE.Storage3DTexture,
+  curlNoiseTexNode;
 
 // compute passes
 let advectVelocityPass,
@@ -113,53 +124,91 @@ let advectVelocityPass,
 const uDt = uniform(0.016);
 const uTime = uniform(0);
 
+// 浮力 热空气提升
 const uBuoyancy = uniform(3.0); // hot air rises
+// 烟雾重量 下沉
 const uWeight = uniform(0.15); // smoke weight (pulls down)
+// 气体湍流
 const uTurbulence = uniform(3.2); // noise force strength
+// 湍流衰减
 const uTurbulenceDecay = uniform(0.1); // turbulence decay rate over age
+// 噪声频率
 const uTurbFrequency = uniform(10.0); // noise force frequency
+// 速度衰减
 const uVelDamping = uniform(0.25); // velocity dissipation /s
 
+// 温度冷却
 const uCooling = uniform(1.0); // temperature cooling /s (default for 1.0s lifespan)
+// 烟雾消散
 const uDissipation = uniform(0.4); // smoke dissipation /s (default for 2.5s lifespan)
 
+// 触发密度？
 const uEmitDensity = uniform(7.0);
+// 触发温度？
 const uEmitTemperature = uniform(5.5);
 
+// 茶壶矩阵
 const uTeapotMatrix = uniform(new THREE.Matrix4());
+// 茶壶速度
 const uTeapotSpeed = uniform(0.0);
+// 在移动时缩放火焰和烟雾发射
 const uMotionBoost = uniform(0.25); // scales fire and smoke emission when moving
+// 茶壶速度
 const uTeapotVelocity = uniform(new THREE.Vector3());
+// 在移动时风的强度
 const uWindStrength = uniform(6.5); // strength of the wind effect when moving
+// 茶壶位置
 const uTeapotPosition = uniform(new THREE.Vector3());
 
 // render uniforms
+// 火焰强度
 const uFireIntensity = uniform(40.0);
+// 茶壶发射强度
 const uTeapotEmissiveIntensity = uniform(0.2);
+// 火焰增长强度
 const uFireGlowSpread = uniform(5.0);
+// 阴影吸收
 const uShadowAbsorption = uniform(2.0);
+// 阴影散射
 const uShadowAmbient = uniform(0.5);
 const uFireStartColor = uniform(new THREE.Color(0xffe68c));
 const uFireMidColor = uniform(new THREE.Color(0xff7305));
 const uFireEndColor = uniform(new THREE.Color(0xff0000));
 const uFireHue = uniform(0.0);
+// 不对称？
 const uAsymmetry = uniform(0.0);
+// 粉末强度
 const uPowderStrength = uniform(0.59);
+// 多重散射
 const uMultiScattering = uniform(1.0);
+// 点光体积强度
 const uPointLightVolumeIntensity = uniform(2.0);
+// 点光表面强度
 const uPointLightSurfaceIntensity = uniform(10.0);
+// 光近距离强度
 const uLightNearIntensity = uniform(10.0);
+// 光远距离强度
 const uLightFarIntensity = uniform(15.0);
+// 光近距离
 const uLightFarDistance = uniform(10.0);
+// 点光投影半径
 const uPointLightProjectionRadius = uniform(20.0);
+// 点光投影频率
 const uPointLightProjectionFrequency = uniform(0.2);
+// 点光投影噪声衰减
 const uPointLightProjectionNoiseFade = uniform(17.0);
+// 点光投影中心衰减
 const uPointLightProjectionCenterFade = uniform(3.25);
 
+// 火焰高度
 const uFlameHeight = uniform(3.5);
+// 摇摆？
 const uSway = uniform(new THREE.Vector3());
+// 摇曳，闪烁
 const uFlicker = uniform(1.0);
+// 颜色噪声
 const uColorNoise = uniform(0.0);
+// cpu噪声
 const cpuNoise = new ImprovedNoise();
 
 init();
@@ -168,7 +217,8 @@ init();
 // Storage 3D textures (the "voxels")
 // ---------------------------------------------------------------
 
-function createStorage3D(name) {
+// 创建一个 Storage3DTexture
+function createStorage3D(name: string) {
   const texture = new THREE.Storage3DTexture(
     GRID_SIZE_X,
     GRID_SIZE_Y,
@@ -187,11 +237,13 @@ function createStorage3D(name) {
 }
 
 // ---------------------------------------------------------------
+// 由计算内核共享的 TSL 辅助函数
 // TSL helpers shared by the compute kernels
 // ---------------------------------------------------------------
 
+// 通过 instanceIndex (1D) 获取体素坐标 (3D)
 // instanceIndex (1D) -> voxel coordinate (3D)
-const getVoxelCoord = (id) => {
+const getVoxelCoord = (id: THREE.Node<"uint">) => {
   const x = id.mod(GRID_SIZE_X);
   const y = id.div(GRID_SIZE_X).mod(GRID_SIZE_Y);
   const z = id.div(GRID_SIZE_X * GRID_SIZE_Y);
@@ -199,17 +251,20 @@ const getVoxelCoord = (id) => {
   return uvec3(x, y, z);
 };
 
+// 体素坐标 -> 归一化 uvw (在单元格中心)
 // voxel coordinate -> normalized uvw at the cell center
-const coordToUVW = (coord) =>
+const coordToUVW = (coord: THREE.Node<"uvec3">) =>
   vec3(coord)
     .add(0.5)
     .div(vec3(GRID_SIZE_X, GRID_SIZE_Y, GRID_SIZE_Z));
 
 // ---------------------------------------------------------------
+// 流体模拟 - 计算内核
 // Fluid simulation - compute kernels
 // ---------------------------------------------------------------
 
 function createComputePasses() {
+  // 0) 预计算卷曲噪声到 3D 存储纹理
   // 0) Precompute curl noise into 3D storage texture
   computeCurlNoisePass = Fn(() => {
     const coord = getVoxelCoord(instanceIndex);
