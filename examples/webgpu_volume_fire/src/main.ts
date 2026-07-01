@@ -49,13 +49,17 @@ import {TeapotGeometry} from "three/addons/geometries/TeapotGeometry.js";
 import WebGPU from "three/addons/capabilities/WebGPU.js";
 
 // if (WebGPU.isAvailable() === false) {
+// 如果 WebGPU 不可用，则进入错误处理分支。
 //   document.body.appendChild(WebGPU.getErrorMessage());
+//   将 WebGPU 不可用的错误提示节点添加到页面。
 
 //   throw new Error("No WebGPU support");
+//   抛出错误：当前环境不支持 WebGPU。
 // }
 
 // ---------------------------------------------------------------
 // Globals
+// 全局变量
 // ---------------------------------------------------------------
 
 const GRID_SIZE_X = 100;
@@ -104,13 +108,14 @@ let dyeTexA: THREE.Storage3DTexture, dyeTexB: THREE.Storage3DTexture; // x = den
 // 散度纹理
 let divTex: THREE.Storage3DTexture; // divergence
 // 用于流体模拟的压力纹理
-let pressTexA, pressTexB; // pressure (Jacobi ping-pong)
-let dyeTexNode,
-  dyeTexWriteNode,
+let pressTexA: THREE.Storage3DTexture, pressTexB: THREE.Storage3DTexture; // pressure (Jacobi ping-pong)
+let dyeTexNode: THREE.Texture3DNode,
+  dyeTexWriteNode: THREE.Texture3DNode,
   curlNoiseTex: THREE.Storage3DTexture,
-  curlNoiseTexNode;
+  curlNoiseTexNode: THREE.Texture3DNode;
 
 // compute passes
+// 计算通道
 let advectVelocityPass,
   divergencePass,
   jacobiPassAB,
@@ -121,6 +126,7 @@ let advectVelocityPass,
   computeCurlNoisePass;
 
 // sim uniforms
+// 模拟相关 uniform
 const uDt = uniform(0.016);
 const uTime = uniform(0);
 
@@ -215,6 +221,7 @@ init();
 
 // ---------------------------------------------------------------
 // Storage 3D textures (the "voxels")
+// 3D 存储纹理（体素网格）
 // ---------------------------------------------------------------
 
 // 创建一个 Storage3DTexture
@@ -268,14 +275,16 @@ function createComputePasses() {
   // 0) Precompute curl noise into 3D storage texture
   computeCurlNoisePass = Fn(() => {
     const coord = getVoxelCoord(instanceIndex);
+    // 归一化坐标
     const uvw = coordToUVW(coord);
 
     const freq = uTurbFrequency; // 10.0
-    const e = float(0.1).div(freq);
+    const e = float(0.1).div(freq); // 0.01
     const dx = vec3(e, 0.0, 0.0);
     const dy = vec3(0.0, e, 0.0);
     const dz = vec3(0.0, 0.0, e);
 
+    // 映射 uvw 到体积盒子坐标再除以尺寸Y
     const p = uvw.mul(
       vec3(
         VOLUME_WORLD_SIZE_X / VOLUME_WORLD_SIZE_Y,
@@ -283,6 +292,7 @@ function createComputePasses() {
         VOLUME_WORLD_SIZE_Z / VOLUME_WORLD_SIZE_Y,
       ),
     );
+    // 噪声向量 vec3
     const p_x0 = snoiseVec3(p.sub(dx).mul(freq));
     const p_x1 = snoiseVec3(p.add(dx).mul(freq));
     const p_y0 = snoiseVec3(p.sub(dy).mul(freq));
@@ -294,7 +304,14 @@ function createComputePasses() {
     const y = p_z1.x.sub(p_z0.x).sub(p_x1.z).add(p_x0.z);
     const z = p_x1.y.sub(p_x0.y).sub(p_y1.x).add(p_y0.x);
 
+    // 这里的 x / y / z 是用中心差分近似旋度各分量时得到的“未缩放差值”。
+    // Here x / y / z are the unscaled curl component differences from central differencing.
+    // 中心差分公式需要除以 2e，因此最终要乘以 1.0 / (2.0 * e)。
+    // Central differences require division by 2e, so we multiply by 1.0 / (2.0 * e).
+    // 当前 e = 0.1，因此缩放系数正好是 5.0。
+    // With e = 0.1, the scale factor is exactly 5.0.
     // Analytical curlNoise multiplier is 1.0 / (2.0 * e) = 5.0 (since e = 0.1)
+    // 解析形式的 curlNoise 缩放系数为 1.0 / (2.0 * e) = 5.0（当 e = 0.1 时）。
     const noiseVal = vec3(x, y, z).mul(5.0);
 
     textureStore(curlNoiseTex, coord, vec4(noiseVal, 0.0)).toWriteOnly();
@@ -302,7 +319,9 @@ function createComputePasses() {
     .compute(CELL_COUNT)
     .setName("computeCurlNoise");
 
+  // 1) 平流速度+外力（浮力、重量、湍流）
   // 1) Advect velocity + external forces (buoyancy, weight, turbulence)
+  //    读取：velTexA、dyeTexNode -> 写入：velTexB
   //    read: velTexA, dyeTexNode -> write: velTexB
 
   advectVelocityPass = Fn(() => {
@@ -312,6 +331,7 @@ function createComputePasses() {
     const vel = texture3D(velTexA, uvw, 0).xyz;
 
     // semi-Lagrangian advection: look back along the velocity
+    // 半拉格朗日平流：沿速度场反向回溯采样。
     const velUVW = vel.div(uVolumeWorldSize);
     const prevPos = uvw.sub(velUVW.mul(uDt));
     const newVel = texture3D(velTexA, prevPos, 0).xyz.toVar();
@@ -322,6 +342,7 @@ function createComputePasses() {
     const age = dye.b;
 
     // buoyancy (hot rises) vs smoke weight (cold falls)
+    // 浮力（热上升）与烟雾重量（冷下沉）的对抗。
     const buoyancyForce = temperature
       .mul(uBuoyancy)
       .sub(density.mul(uWeight))
@@ -329,6 +350,7 @@ function createComputePasses() {
     newVel.addAssign(vec3(0, buoyancyForce, 0).mul(uDt));
 
     // turbulence: divergence-free noise force
+    // 湍流：使用无散度噪声力。
     // 1) Thermal/Convective turbulence: stronger where it's hot, decaying over age
     const thermalNoisePos = uvw.add(
       vec3(0, age.negate().mul(0.6), age.mul(0.13)).div(uTurbFrequency),
@@ -343,6 +365,7 @@ function createComputePasses() {
 
     // 2) Ambient/Atmospheric turbulence: lower frequency, weaker, acts on the smoke density (even when cooled down)
     //    using uTime so it animates continuously regardless of age
+    //    使用 uTime 驱动，保证与年龄无关的连续动画。
     const ambientNoisePos = uvw
       .mul(0.5)
       .add(vec3(0, uTime.mul(0.25), uTime.mul(0.06)).div(uTurbFrequency));
@@ -358,9 +381,11 @@ function createComputePasses() {
     newVel.addAssign(turbulence.mul(uDt));
 
     // damping
+    // 阻尼
     newVel.mulAssign(max(float(1).sub(uVelDamping.mul(uDt)), 0));
 
     // Wind effect: bounding sphere around teapot
+    // 风场影响：在茶壶周围使用包围球生效。
     const worldPos = uvw
       .sub(0.5)
       .mul(uVolumeWorldSize)
@@ -373,6 +398,7 @@ function createComputePasses() {
       const falloff = smoothstep(0.0, 1.0, float(1.0).sub(ratio));
 
       // Wind turbulence scales with uTurbulence and teapot speed, using curlNoise
+      // 风湍流使用 curlNoise，并按 uTurbulence 与茶壶速度进行缩放。
       const windNoisePos = uvw.add(
         vec3(0.0, uTime.mul(0.5), 0.0).div(uTurbFrequency),
       );
@@ -392,6 +418,7 @@ function createComputePasses() {
     });
 
     // fade velocity near the volume borders (soft boundary condition)
+    // 在体积边界附近衰减速度（软边界条件）。
     const edge = min(uvw, vec3(1).sub(uvw));
     const boundary = smoothstep(0.0, 0.08, min(edge.x, min(edge.y, edge.z)));
     newVel.mulAssign(boundary);
@@ -403,6 +430,7 @@ function createComputePasses() {
 
   // 2) Divergence of the advected velocity
   //    read: velTexB -> write: divTex
+  //    读取：velTexB -> 写入：divTex
 
   divergencePass = Fn(() => {
     const coord = getVoxelCoord(instanceIndex);
@@ -457,6 +485,7 @@ function createComputePasses() {
 
   // 4) Project: subtract pressure gradient -> divergence-free velocity
   //    read: velTexB, pressTexA -> write: velTexA (final velocity of the frame)
+  //    读取：velTexB、pressTexA -> 写入：velTexA（本帧最终速度）
 
   projectPass = Fn(() => {
     const coord = getVoxelCoord(instanceIndex);
@@ -480,6 +509,7 @@ function createComputePasses() {
 
   // 5) Advect density / temperature
   //    read: dyeTexNode, velTexA -> write: dyeTexWriteNode
+  //    读取：dyeTexNode、velTexA -> 写入：dyeTexWriteNode
 
   advectDyePass = Fn(() => {
     const coord = getVoxelCoord(instanceIndex);
@@ -499,6 +529,7 @@ function createComputePasses() {
       .toVar();
 
     // Nearest neighbor lookup for age to prevent numerical diffusion
+    // 年龄通道使用最近邻采样，避免数值扩散。
     const gridDims = vec3(GRID_SIZE_X, GRID_SIZE_Y, GRID_SIZE_Z);
     const nearestUVW = floor(prevPos.mul(gridDims)).add(0.5).div(gridDims);
     const age = dyeTexNode.sample(nearestUVW).level(0).b.add(uDt).toVar();
@@ -520,18 +551,21 @@ function createComputePasses() {
 
   // 6) Emit density/temperature from teapot vertices
   //    write: dyeTexWriteNode
+  //    写入：dyeTexWriteNode
 
   emitTeapotPass = Fn(() => {
     const vertexPos = teapotVerticesBuffer.element(instanceIndex);
     const worldPos = uTeapotMatrix.mul(vec4(vertexPos, 1.0)).xyz;
 
     // Map world position to volume box UVW space [0..1]
+    // 将世界坐标映射到体积盒 UVW 空间 [0..1]。
     const uvw = worldPos
       .sub(vec3(0, VOLUME_WORLD_SIZE_Y / 2, 0))
       .div(uVolumeWorldSize)
       .add(0.5);
 
     // Check boundary
+    // 边界检查
     If(
       uvw.x
         .greaterThanEqual(0)
@@ -546,6 +580,7 @@ function createComputePasses() {
         );
 
         // Add flicker / animated noise based on local vertex position
+        // 基于局部顶点位置加入闪烁/动态噪声。
         const flicker = mx_noise_float(
           vertexPos
             .mul(9.0)
@@ -555,14 +590,17 @@ function createComputePasses() {
           .add(0.5);
 
         // Baseline emission depends on temperature rate (0 if temperature is 0)
+        // 基础发射量由温度速率决定（温度为 0 时发射为 0）。
         const baseEmission = uEmitTemperature
           .greaterThan(0.0)
           .select(float(1.0), float(0.0));
 
         // Movement-based emission (boost) scales with speed
+        // 运动驱动的发射增强随速度缩放。
         const movementEmission = uTeapotSpeed.mul(uMotionBoost);
 
         // Unified emission factor (includes movement boost)
+        // 统一发射系数（包含运动增强）。
         const emissionFactor = baseEmission.add(movementEmission);
 
         const densityVal = uEmitDensity
@@ -577,6 +615,7 @@ function createComputePasses() {
             .mul(emissionFactor);
 
           // Read current dye and add emission
+          // 读取当前染料值并叠加发射量。
           const currentDye = dyeTexNode.sample(uvw).level(0);
           const newDensity = currentDye.r.add(densityVal);
           const newTemp = currentDye.g.add(tempVal).clamp(0.0, 12.0);
@@ -603,6 +642,7 @@ function createComputePasses() {
 
 // ---------------------------------------------------------------
 // Init
+// 初始化
 // ---------------------------------------------------------------
 
 function init() {
@@ -638,6 +678,7 @@ function init() {
   controls.update();
 
   // Simulation resources
+  // 模拟资源
 
   velTexA = createStorage3D("velocity A");
   velTexB = createStorage3D("velocity B");
@@ -656,6 +697,7 @@ function init() {
   curlNoiseTexNode = texture3D(curlNoiseTex);
 
   // Teapot geometry & storage buffer for compute stage
+  // 茶壶几何体与计算阶段使用的存储缓冲区
   const teapotGeometry = new TeapotGeometry(0.8, 28);
   teapotGeometry.computeBoundingBox();
   const teapotMinY = teapotGeometry.boundingBox.min.y;
@@ -669,9 +711,11 @@ function init() {
   createComputePasses();
 
   // Precompute curl noise on the GPU
+  // 在 GPU 上预计算卷曲噪声
   renderer.computeAsync(computeCurlNoisePass);
 
   // Volumetric material - ray marches the simulated 3D texture
+  // 体积材质：对模拟得到的 3D 纹理执行光线步进
 
   const volumetricMaterial = new THREE.VolumeNodeMaterial();
   volumetricMaterial.steps = 16;
@@ -680,6 +724,7 @@ function init() {
   volumetricMaterial.depthWrite = false;
 
   // Dithering to reduce banding
+  // 抖动处理以减轻色带
   volumetricMaterial.offsetNode = fract(
     interleavedGradientNoise(screenCoordinate).add(
       float(frameId).mul(0.618033988749895),
@@ -687,6 +732,7 @@ function init() {
   );
 
   // blackbody-style fire ramp: start color -> mid color -> end color
+  // 黑体风格火焰渐变：起始色 -> 中间色 -> 结束色
   const fireRamp = Fn(([t]) => {
     const color = vec3(0).toVar();
     color.assign(
@@ -703,11 +749,13 @@ function init() {
     const denom = float(1.0).add(g2).sub(float(2.0).mul(g).mul(cosTheta));
     const oneMinusG2 = float(1.0).sub(g2);
     // Normalization constant 1 / (4 * PI) is approx 0.079577
+    // 归一化常数 1 / (4 * PI) 约为 0.079577
     return oneMinusG2.div(denom.pow(1.5)).mul(0.079577);
   });
 
   const getVolumeSample = ({positionRay}) => {
     // volume box is shifted up -> map ray position to uvw [0..1]
+    // 体积盒整体上移，因此需将光线位置映射到 uvw [0..1]
     const uvw = positionRay
       .sub(vec3(0, VOLUME_WORLD_SIZE_Y / 2, 0))
       .div(uVolumeWorldSize)
@@ -733,6 +781,7 @@ function init() {
     density.mulAssign(detailNoise.mul(0.35).add(0.85));
 
     // soften the box edges
+    // 软化盒体边缘
     const edge = min(distortedUVW, vec3(1).sub(distortedUVW));
     density.mulAssign(smoothstep(0.0, 0.06, min(edge.x, min(edge.y, edge.z))));
 
@@ -749,6 +798,7 @@ function init() {
 
     for (let i = 0; i < 2; i++) {
       // default 5
+      // 默认值为 5
 
       const stepDist = (i + 0.5) * shadowStepSize;
       const shadowPos = positionRay.add(lightDir.mul(stepDist));
@@ -758,6 +808,7 @@ function init() {
         .add(0.5);
 
       // Fade out shadow density near the volume borders to avoid edge artifacts
+      // 在体积边界附近衰减阴影密度，避免边缘伪影。
       const shadowEdge = min(shadowUVW, vec3(1).sub(shadowUVW));
       const shadowFade = smoothstep(
         0.0,
@@ -770,13 +821,16 @@ function init() {
     }
 
     // Calculate optical thickness (tau)
+    // 计算光学厚度（tau）
     const tau = shadowDensitySum.mul(shadowStepSize).mul(uShadowAbsorption);
     const beer = tau.negate().exp();
 
     // Multiple Scattering Approximation (Octave 2): lower absorption (e.g. 0.25x) and scaled down contribution (0.5x)
+    // 多重散射近似（第二层）：更低吸收（如 0.25 倍）与更小贡献（0.5 倍）。
     const multiScatter = tau.mul(0.25).negate().exp().mul(0.5);
 
     // Blend between single and multiple scattering
+    // 在单次散射与多重散射之间混合
     const baseTransmittance = mix(
       beer,
       beer.add(multiScatter),
@@ -784,6 +838,7 @@ function init() {
     );
 
     // Apply Beer's Law Powder Effect to simulate edge self-shadowing details
+    // 应用比尔定律的粉末效应，模拟边缘自阴影细节。
     const powder = float(1.0).sub(tau.mul(2.0).negate().exp());
     const finalTransmittance = mix(
       baseTransmittance,
@@ -792,17 +847,21 @@ function init() {
     );
 
     // Apply ambient light in shadowed regions
+    // 在阴影区域加入环境光
     const lightTransmittance = finalTransmittance
       .add(uShadowAmbient)
       .clamp(0.0, 1.0);
 
     // Henyey-Greenstein Phase Function for directional scattering
+    // Henyey-Greenstein 相函数，用于方向性散射。
     const viewDir = cameraPosition.sub(positionRay).normalize();
     const cosTheta = viewDir.dot(lightDir).clamp(-1.0, 1.0);
     const phase = henyeyGreenstein(cosTheta, uAsymmetry);
 
     // Apply shadowing and phase function only to the smoke scattering
+    // 阴影与相函数仅作用于烟雾散射项。
     // Multiply phase function by 4 * PI (approx 12.56637) to maintain standard lighting scale
+    // 相函数乘以 4 * PI（约 12.56637），保持标准光照尺度。
     const smokeScattering = vec3(density)
       .mul(lightTransmittance)
       .mul(phase.mul(12.56637));
@@ -814,16 +873,20 @@ function init() {
     const {density, temperature} = getVolumeSample({positionRay});
 
     // fire "emission" (boosted scattering tinted by temperature)
+    // 火焰“发光”项（按温度着色并增强散射）。
     // Control the spread of the fire core (inverted: higher spread = lower power)
+    // 控制火焰核心扩散（反向关系：扩散越高，幂次越低）。
     const firePower = float(6.0).sub(uFireGlowSpread);
     const fire = fireRamp(temperature.clamp(0, 1))
       .mul(temperature.pow(firePower))
       .mul(uFireIntensity);
 
     // Apply hue rotation to the fire color
+    // 对火焰颜色应用色相旋转
     const fireColor = hue(fire, uFireHue);
 
     // Simulate the spotlight distance attenuation (with a constant intensity of 400) to restore the original color/brightness
+    // 模拟聚光灯距离衰减（使用常量强度 400）以还原原始颜色/亮度。
     const distance = positionRay.sub(uKeyLightPos).length();
     const attenuation = float(400.0).div(distance.pow(2.0));
 
@@ -861,6 +924,7 @@ function init() {
     });
 
     // If the ray is completely transparent, discard the fragment
+    // 若光线完全透明，则丢弃该片元。
     transmittance.greaterThanEqual(0.99).discard();
 
     const shadowOpacity = transmittance.oneMinus();
@@ -908,6 +972,7 @@ function init() {
   scene.add(volumetricShadowMesh);
 
   // Floor
+  // 地面
 
   const floorPlane = new THREE.Mesh(
     new THREE.PlaneGeometry(80, 80),
@@ -920,6 +985,7 @@ function init() {
   scene.add(floorPlane);
 
   // Teapot - opaque object inside the smoke, to visualize volumetric transparency / occlusion
+  // 茶壶：位于烟雾中的不透明物体，用于观察体积透明与遮挡效果。
 
   teapot = new THREE.Mesh(
     teapotGeometry,
@@ -930,6 +996,7 @@ function init() {
     }),
   );
   //teapot.castShadow = true;
+  // 茶壶投射阴影（当前注释掉）
   teapot.receiveShadow = true;
   teapot.position.set(0, floorPlane.position.y - teapotMinY, 0);
   teapot.visible = true;
@@ -948,27 +1015,32 @@ function init() {
 
   const pointLightColor = Fn(() => {
     // Shading point position in world space
+    // 世界空间中的着色点位置
     const P = positionWorld;
 
     // Light source bottom position (teapot position)
+    // 光源底部位置（茶壶位置）
     const A = uTeapotPosition;
 
     // 1. Flame column height
     const H = vec3(0.0, uFlameHeight, 0.0); // Direction of vertical propagation
 
     // Calculate closest point on vertical segment (displaced by sway)
+    // 计算竖直线段上的最近点（包含摇摆位移）。
     const V = P.sub(A);
     const t = V.dot(H).div(H.dot(H)).clamp(0.0, 1.0);
     const C = A.add(uSway).add(H.mul(t));
     const distToSegment = P.sub(C).length();
 
     // Calculate soft cylindrical attenuation (with flame thickness radius r = 1.2)
+    // 计算柔和的圆柱衰减（火焰厚度半径 r = 1.2）。
     const r = float(1.2);
     const softAttenuation = float(1.0).div(
       distToSegment.pow(2.0).add(r.pow(2.0)),
     );
 
     // Recreate standard PointLight distance attenuation for correction/cancellation
+    // 重建标准 PointLight 距离衰减，用于校正/抵消。
     const distToLight = P.sub(A).length();
     const decayExponent = float(2.0); // Must match PointLight's decay value in the constructor
     const defaultAttenuation = distToLight
@@ -977,12 +1049,15 @@ function init() {
       .reciprocal();
 
     // Correction factor to cancel the default point light attenuation and apply volumetric/capsule decay
+    // 校正因子：抵消默认点光衰减，并应用体积/胶囊衰减。
     // We only cancel the decay when rendering the volume so standard surfaces keep their physical 1/d^2 falloff.
+    // 仅在渲染体积时抵消衰减，保证普通表面仍保持物理上的 1/d^2 衰减。
     const attenuationCorrection = isVolume
       .equal(1.0)
       .select(softAttenuation.div(defaultAttenuation), float(1.0));
 
     // Choose intensity based on whether we are shading the volume (smoke) or solid surfaces (reflection)
+    // 根据当前着色对象（体积烟雾或实体表面反射）选择光强。
     const currentIntensity = isVolume
       .equal(1.0)
       .select(uPointLightVolumeIntensity, uPointLightSurfaceIntensity);
@@ -999,11 +1074,13 @@ function init() {
 
     // 5. Projected fire light color on surfaces
     // Calculate relative XZ position from teapot center
+    // 计算相对于茶壶中心的 XZ 平面位置
     const relP = P.xz.sub(A.xz);
     const angle = atan(relP.y, relP.x);
     const distXZ = relP.length();
 
     // Radial ray/spoke noise that rotates/flickers over time
+    // 随时间旋转/闪烁的径向射线（辐条）噪声
     const freqScale = uPointLightProjectionFrequency;
     const angleNoise = mx_noise_float(
       vec3(
@@ -1016,6 +1093,7 @@ function init() {
       .add(0.5);
 
     // Fade out the angle spoke noise near the center to prevent the atan(0,0) seam singularity
+    // 在中心区域淡化角向辐条噪声，避免 atan(0,0) 的接缝奇点。
     const centerFadeFactor = smoothstep(
       0.0,
       uPointLightProjectionCenterFade,
@@ -1024,6 +1102,7 @@ function init() {
     const cleanAngleNoise = mix(float(1.0), angleNoise, centerFadeFactor);
 
     // Spatial noise moving outwards/upwards (convective fire behavior)
+    // 向外/向上移动的空间噪声（对流火焰行为）。
     const noiseCoord1 = vec3(
       P.x.mul(float(0.6).mul(freqScale)),
       uTime.mul(1.2),
@@ -1039,14 +1118,17 @@ function init() {
     const projN2 = mx_noise_float(noiseCoord2).mul(0.5).add(0.5);
 
     // Combine the noises
+    // 组合噪声
     const projNoise = projN1.mul(0.65).add(projN2.mul(0.35));
 
     // Modulate by radial spoke pattern
+    // 通过径向辐条模式进行调制
     const projectionIntensity = projNoise.mul(
       cleanAngleNoise.mul(0.5).add(0.5),
     );
 
     // Fade out the noise over distance (blend to uniform 1.0)
+    // 随距离衰减噪声（逐渐混合到均匀值 1.0）。
     const noiseFadeFactor = distToSegment
       .div(uPointLightProjectionNoiseFade)
       .clamp(0.0, 1.0);
@@ -1057,11 +1139,13 @@ function init() {
     );
 
     // Create a radial temperature gradient from the fire center to project colors realistically
+    // 从火焰中心构建径向温度梯度，以更真实地投射颜色。
     const radialTemp = float(1.0)
       .sub(distToSegment.div(uPointLightProjectionRadius))
       .clamp(0.0, 1.0);
 
     // Map the radial temperature and noise to the fire colors (Start, Mid, End)
+    // 将径向温度与噪声映射到火焰颜色（起始/中段/末端）。
     const colorTProj = radialTemp.mul(finalIntensity).clamp(0.0, 1.0);
     const fireColorProj = fireRamp(colorTProj);
     const coloredFireProj = hue(
@@ -1070,19 +1154,24 @@ function init() {
     );
 
     // Select either uniform fire color (volume) or projected fire color (surface)
+    // 选择统一火焰色（体积）或投影火焰色（表面）。
     const finalFireColor = isVolume
       .equal(1.0)
       .select(coloredFire, coloredFireProj);
 
     // Scale intensity by uEmitTemperature (relative to its default 8.34) using Stefan-Boltzmann law (T^4)
+    // 根据 uEmitTemperature（相对默认值 8.34）按斯特藩-玻尔兹曼定律（T^4）缩放强度。
     // to make it physically correct (radiant energy is proportional to T^4)
+    // 使其更符合物理规律（辐射能量与 T^4 成正比）。
     const tempScale = uEmitTemperature.div(8.34).max(0.0);
     const tempFactor = tempScale.pow(4.0);
 
     // Scale by uEmitDensity (relative to default 11.02) to represent fire/smoke size
+    // 按 uEmitDensity（相对默认值 11.02）缩放，以表示火焰/烟雾体量。
     const densityScale = uEmitDensity.div(11.02).max(0.0);
 
     // Smooth fade-in of point light intensity during the first 3 seconds of the simulation
+    // 在模拟前 3 秒对点光强度做平滑淡入。
     const fadeIn = smoothstep(0.0, 3.0, uTime);
 
     const baseColor = finalFireColor
@@ -1094,6 +1183,7 @@ function init() {
       .mul(fadeIn);
 
     // Blend between near and far light intensity scales
+    // 在近距离与远距离光强缩放之间混合
     const distRatio = distToSegment.div(uLightFarDistance).clamp(0.0, 1.0);
     const distanceScale = mix(
       uLightNearIntensity,
@@ -1102,6 +1192,7 @@ function init() {
     );
 
     // Apply distance-based scaling only when shading the volumetric smoke
+    // 仅在体积烟雾着色时应用基于距离的缩放。
     const finalScale = isVolume.equal(1.0).select(distanceScale, float(1.0));
 
     return baseColor.mul(attenuationCorrection).mul(finalScale);
@@ -1114,6 +1205,7 @@ function init() {
   teapot.add(pointLight);
 
   // DragControls to drag the teapot
+  // 使用 DragControls 拖拽茶壶
 
   const dragControls = new DragControls([teapot], camera, renderer.domElement);
   dragControls.rotateSpeed = 0;
@@ -1124,6 +1216,7 @@ function init() {
 
   dragControls.addEventListener("drag", function () {
     // Constraint to volume box boundaries
+    // 约束在体积盒边界内
     const limitX = VOLUME_WORLD_SIZE_X / 2 - 1.5;
     const limitZ = VOLUME_WORLD_SIZE_Z / 2 - 1.5;
     teapot.position.x = Math.max(-limitX, Math.min(limitX, teapot.position.x));
@@ -1139,6 +1232,7 @@ function init() {
   });
 
   // Key light - white spot with shadow, so the smoke receives/shows shadows clearly
+  // 主光源：带阴影的白色聚光灯，用于让烟雾清晰接收/显示阴影。
 
   keyLight = new THREE.SpotLight(0xffffff, 1000);
   keyLight.position.set(
@@ -1170,10 +1264,12 @@ function init() {
   uKeyLightPos = uniform(keyLight.position);
 
   // Render Pipeline (same structure as the volumetric example)
+  // 渲染管线（结构与体积示例一致）
 
   renderPipeline = new THREE.RenderPipeline(renderer);
 
   // Layers
+  // 图层
 
   const LAYER_VOLUMETRIC_LIGHTING = 10;
 
@@ -1188,11 +1284,13 @@ function init() {
   pointLight.layers.enable(LAYER_VOLUMETRIC_LIGHTING);
 
   // Scene Pass
+  // 场景通道
 
   const scenePass = pass(scene, camera).toInspector("Scene");
   scenePass.name = "Scene Pass";
 
   // Volumetric Lighting Pass
+  // 体积光照通道
 
   const volumetricPass = pass(scene, camera).toInspector("Volumetric Lighting");
   volumetricPass.name = "Volumetric Lighting";
@@ -1200,12 +1298,14 @@ function init() {
   volumetricPass.setResolutionScale(0.5);
 
   // Compose and Denoise
+  // 合成与降噪
 
   denoiseStrength = uniform(0.5);
   const uSaturation = uniform(1.1);
 
   teapot.material.emissiveNode = Fn(() => {
     // Lava flow animation using local position for stability when dragging
+    // 使用局部坐标驱动熔岩流动画，拖拽时更稳定。
     const p = positionLocal.mul(0.5);
     const flow = vec3(0.0, uTime.negate(), 0.0);
 
@@ -1221,9 +1321,11 @@ function init() {
     const noiseVal = n1.mul(0.5).add(n2.mul(0.35)).add(n3.mul(0.15));
 
     // Apply power function to create sharp glowing lava veins and wide dark crust regions
+    // 通过幂函数形成清晰发光岩浆纹理与更大暗色外壳区域。
     const lavaT = noiseVal.pow(2.5).clamp(0.0, 1.0);
 
     // Use fireRamp to map the lava temperature to the blackbody-like fire colors
+    // 用 fireRamp 将熔岩温度映射为类黑体火焰颜色。
     const fireColor = fireRamp(lavaT.add(0.1));
     const coloredFire = hue(saturation(fireColor, uSaturation), uFireHue);
 
@@ -1233,7 +1335,9 @@ function init() {
     const fadeIn = smoothstep(0.0, 3.0, uTime);
 
     // Combine fire parameters with teapot emissive intensity and temporal flicker
+    // 将火焰参数与茶壶自发光强度、时间闪烁共同组合。
     // Boosted by 10.0 to make the glowing cracks stand out clearly on the dark surface
+    // 额外增强到 10.0，使暗色表面上的发光裂纹更清晰。
     return coloredFire
       .mul(tempFactor)
       .mul(densityScale)
@@ -1270,6 +1374,7 @@ function init() {
   ).toInspector("Blurred Volumetric");
 
   // GUI
+  // 图形参数面板
 
   const gui = renderer.inspector.createParameters("Fire Simulation");
 
@@ -1283,6 +1388,7 @@ function init() {
     });
 
   // Quality & Denoise Folder
+  // 质量与降噪面板
   const qualityFolder = gui.addFolder("Quality & Denoise");
   qualityFolder
     .add(volumetricMaterial, "steps", 4, 42, 1)
@@ -1294,6 +1400,7 @@ function init() {
   qualityFolder.add(denoiseStrength, "value", 0, 1).name("Denoise Strength");
 
   // Bloom Folder
+  // 泛光面板
   const bloomFolder = gui.addFolder("Bloom");
   bloomFolder
     .add(params, "bloom")
@@ -1362,8 +1469,10 @@ function init() {
   updatePostProcessing();
 
   // Volume Visuals Folder
+  // 体积视觉面板
   const volumeVisuals = gui.addFolder("Volume Visuals");
   //volumeVisuals.add( uFireIntensity, 'value', 0, 20 ).name( 'Fire Intensity' );
+  // 体积视觉中可选的火焰强度参数（当前注释掉）
   volumeVisuals
     .add(uFireGlowSpread, "value", 1.0, 5.0, 0.1)
     .name("Glow Spread");
@@ -1374,6 +1483,7 @@ function init() {
   volumeVisuals.addColor(params, "fireEndColor").name("Fire End Color");
 
   // Emitter Controls Folder
+  // 发射器控制面板
   const emitterControls = gui.addFolder("Emitter Controls");
   emitterControls.add(uEmitTemperature, "value", 0, 8).name("Temperature Rate");
   emitterControls.add(uEmitDensity, "value", 0, 20).name("Density Rate");
@@ -1388,6 +1498,7 @@ function init() {
     .name("Teapot Emissive");
 
   // Scattering & Shadows Folder
+  // 散射与阴影面板
   const scatteringShadows = gui.addFolder("Scattering & Shadows");
   scatteringShadows
     .add(uAsymmetry, "value", -0.99, 0.99, 0.01)
@@ -1404,6 +1515,7 @@ function init() {
   scatteringShadows.add(uShadowAmbient, "value", 0, 1.0).name("Shadow Ambient");
 
   // Fluid Physics Folder
+  // 流体物理面板
   const fluidPhysics = gui.addFolder("Fluid Physics");
   fluidPhysics.add(uBuoyancy, "value", 0, 10).name("Buoyancy (Rise)");
   fluidPhysics.add(uVelDamping, "value", 0, 2).name("Velocity Damping");
@@ -1420,6 +1532,7 @@ function init() {
   fluidPhysics.add(uTurbFrequency, "value", 1, 10).name("Turbulence Frequency");
 
   // Scene Lights Folder
+  // 场景灯光面板
   const sceneLights = gui.addFolder("Scene Lights");
   sceneLights
     .add(keyLight, "intensity", 0, 1500, 1)
@@ -1450,6 +1563,7 @@ function init() {
     .name("Proj Center Fade");
 
   // Tone Mapping & Exposure Folder
+  // 色调映射与曝光面板
   const toneMappingOptions = {
     None: THREE.NoToneMapping,
     Linear: THREE.LinearToneMapping,
@@ -1486,6 +1600,7 @@ function onWindowResize() {
 
 // ---------------------------------------------------------------
 // Animation loop
+// 动画循环
 // ---------------------------------------------------------------
 
 let simulationTime = 0;
@@ -1520,6 +1635,7 @@ function animate() {
   lastTime = currentTime;
 
   // Calculate teapot speed and velocity vector for wind effect
+  // 计算茶壶速度与速度向量，用于风场效果。
   const currentPos = teapot.position;
   const dist = currentPos.distanceTo(prevTeapotPos);
   const speed = delta > 0 ? dist / delta : 0;
@@ -1577,6 +1693,7 @@ function animate() {
       renderer.compute(emitTeapotPass); // inject from teapot vertices -> dyeTexWriteNode
 
       // Ping-pong dye textures
+      // 乒乓交换染料纹理
       const temp = dyeTexNode.value;
       dyeTexNode.value = dyeTexWriteNode.value;
       dyeTexWriteNode.value = temp;
@@ -1588,12 +1705,14 @@ function animate() {
   }
 
   // Update point light range dynamically based on temperature, density (fire size) and fire intensity
+  // 根据温度、密度（火焰尺寸）和火焰强度动态更新点光范围。
   const tempRatio = uEmitTemperature.value / 8.34;
   const densityRatio = uEmitDensity.value / 11.02;
   const intensityRatio = uFireIntensity.value / 5.63;
   const sizeFactor = Math.sqrt(tempRatio * densityRatio * intensityRatio);
 
   // Smooth fade-in factor over the first 3 seconds of the simulation
+  // 模拟前 3 秒的平滑淡入因子。
   const t = Math.min(Math.max(simulationTime / 3.0, 0.0), 1.0);
   const fadeIn = t * t * (3.0 - 2.0 * t);
 
