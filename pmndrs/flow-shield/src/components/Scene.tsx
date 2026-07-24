@@ -1,0 +1,18 @@
+import {OrbitControls} from "@react-three/drei";
+import Shield from "./Shield";
+
+function Scene() {
+  return (
+    <>
+      <ambientLight intensity={0.4} />
+      <directionalLight position={[5, 8, 3]} intensity={1.5} castShadow />
+
+      <Shield />
+
+      {/* Tells R3F these are the default controls for the camera */}
+      <OrbitControls makeDefault />
+    </>
+  );
+}
+
+export default Scene;
