@@ -1,5 +1,5 @@
-import {OrbitControls} from "@react-three/drei";
-import Shield from "./Shield";
+import { OrbitControls } from '@react-three/drei'
+import Shield from './Shield'
 
 function Scene() {
   return (
@@ -12,7 +12,7 @@ function Scene() {
       {/* Tells R3F these are the default controls for the camera */}
       <OrbitControls makeDefault />
     </>
-  );
+  )
 }
 
-export default Scene;
+export default Scene
