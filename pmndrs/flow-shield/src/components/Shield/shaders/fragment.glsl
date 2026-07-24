@@ -65,7 +65,8 @@ void main() {
 
   float hex = hexPattern(faceUV) * hexFade;
   vec2 cId = hexCellId(faceUV);
+  // 闪烁效果
   float flash = cellFlash(cId) * hexFade;
 
-  gl_FragColor = vec4(0.0, 0.0, 0.0, hex);
+  gl_FragColor = vec4(0.0, 0.0, 0.0, flash);
 }
