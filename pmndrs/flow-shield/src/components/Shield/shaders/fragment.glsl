@@ -9,6 +9,14 @@ uniform float uFlowScale;
 uniform float uFlashSpeed;
 uniform float uFlashIntensity;
 uniform float uLife;
+uniform float uReveal;
+uniform float uNoiseScale;
+uniform float uNoiseEdgeWidth;
+uniform float uNoiseEdgeSmoothness;
+uniform vec3 uNoiseEdgeColor;
+uniform float uNoiseEdgeIntensity;
+uniform float uOpacity;
+uniform float uFadeStart;
 
 varying vec3 vNormal;
 varying vec3 vViewDir;
@@ -104,6 +112,16 @@ float cellFlash(vec2 cellId) {
 }
 
 void main() {
+  // ── Reveal / dissolve ─────────────────────────────────────────────────────
+  float noise = snoise(vObjPos * uNoiseScale) * 0.5 + 0.5;
+  float revealMask = smoothstep(uReveal - uNoiseEdgeWidth, uReveal, noise);
+  if(revealMask < 0.001)
+    discard;
+
+  float innerFade = mix(0.98, 0.15, uNoiseEdgeSmoothness);
+  float edgeLow = smoothstep(uReveal - uNoiseEdgeWidth, uReveal - uNoiseEdgeWidth * innerFade, noise);
+  float edgeHigh = smoothstep(uReveal - uNoiseEdgeWidth * 0.15, uReveal, noise);
+  float revealEdge = edgeLow * (1.0 - edgeHigh);
 
   // ── Fresnel ───────────────────────────────────────────────────────────────
   float fresnel = pow(1.0 - dot(vNormal, vViewDir), uFresnelPower) * uFresnelStrength;
@@ -149,5 +167,17 @@ void main() {
   vec3 shieldColor = lColor * intensity * 2.0;
   shieldColor += lColor * (flowNoise * fresnel);
 
-  gl_FragColor = vec4(shieldColor, intensity);
+  vec3 edgeColor = mix(uNoiseEdgeColor, lColor, 1.0 - uLife);
+  vec3 edgeGlow = edgeColor * revealEdge * uNoiseEdgeIntensity;
+
+  float alpha = clamp(intensity * uOpacity * revealMask + revealEdge * uNoiseEdgeIntensity, 0.0, 1.0);
+
+  // ── Bottom fade gradient ──────────────────────────────────────────────────
+  // 底部逐渐变透明的渐变
+  // vObjPos.y / 1.8 normalizes Y to [-1, 1] for the sphere (radius 1.8).
+  // smoothstep(-1, uFadeStart, normY): 0 at the bottom pole, 1 at uFadeStart.
+  float normY = vObjPos.y / 1.8;
+  alpha *= smoothstep(-1.0, uFadeStart, normY);
+
+  gl_FragColor = vec4(shieldColor + edgeGlow, alpha);
 }

@@ -13,7 +13,8 @@ function createUniforms() {
     uFresnelPower: { value: 1.8 },
     uFresnelStrength: { value: 1.75 },
     uOpacity: { value: 0.76 },
-    uReveal: { value: 1 },
+    // 1 -> 0
+    uReveal: { value: 0.5 },
     uFlashSpeed: { value: 0.6 },
     uFlashIntensity: { value: 0.11 },
     uNoiseScale: { value: 1.3 },
