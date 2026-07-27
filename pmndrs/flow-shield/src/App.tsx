@@ -1,14 +1,14 @@
 import { Canvas } from '@react-three/fiber'
 import { Leva } from 'leva'
 
-import Scene from './components/Scene'
+import SceneContent from './components/playground/SceneContent'
 
 function App() {
   return (
     <>
       <Leva />
       <Canvas>
-        <Scene />
+        <SceneContent />
       </Canvas>
     </>
   )

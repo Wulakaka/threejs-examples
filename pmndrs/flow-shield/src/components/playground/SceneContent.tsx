@@ -1,5 +1,6 @@
 import { OrbitControls } from '@react-three/drei'
-import Shield from './Shield'
+import Shield from '../Shield'
+import PostProcessing from './PostProcessing'
 
 function Scene() {
   return (
@@ -11,6 +12,7 @@ function Scene() {
 
       {/* Tells R3F these are the default controls for the camera */}
       <OrbitControls makeDefault />
+      <PostProcessing />
     </>
   )
 }
