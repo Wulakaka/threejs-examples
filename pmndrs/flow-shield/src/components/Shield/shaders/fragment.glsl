@@ -1,23 +1,35 @@
-uniform float uFresnelPower;
+#define MAX_HITS 6
+
+uniform float uTime;
 uniform vec3 uColor;
-uniform float uFresnelStrength;
+uniform float uLife;
 uniform float uHexScale;
 uniform float uEdgeWidth;
-uniform float uTime;
-uniform float uFlowSpeed;
-uniform float uFlowScale;
+uniform float uFresnelPower;
+uniform float uFresnelStrength;
+uniform float uOpacity;
+uniform float uReveal;
 uniform float uFlashSpeed;
 uniform float uFlashIntensity;
-uniform float uLife;
-uniform float uReveal;
 uniform float uNoiseScale;
-uniform float uNoiseEdgeWidth;
-uniform float uNoiseEdgeSmoothness;
 uniform vec3 uNoiseEdgeColor;
+uniform float uNoiseEdgeWidth;
 uniform float uNoiseEdgeIntensity;
-uniform float uOpacity;
+uniform float uNoiseEdgeSmoothness;
+uniform float uHexOpacity;
+uniform float uShowHex;
+uniform float uFlowScale;
+uniform float uFlowSpeed;
+uniform float uFlowIntensity;
+uniform vec3 uHitPos[MAX_HITS];
+uniform float uHitTime[MAX_HITS];
+uniform float uHitRingSpeed;
+uniform float uHitRingWidth;
+uniform float uHitMaxRadius;
+uniform float uHitDuration;
+uniform float uHitIntensity;
+uniform float uHitImpactRadius;
 uniform float uFadeStart;
-
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying vec3 vObjPos;
@@ -159,13 +171,50 @@ void main() {
   // 闪烁效果
   float flash = cellFlash(cId) * hexFade;
 
+  // ── Hit ring buffer ───────────────────────────────────────────────────────
+    // Each slot: expanding noisy ring + initial hex highlight zone
+  vec3 normPos = normalize(vObjPos);
+  float ringContrib = 0.0;
+  float hexHitBoost = 0.0;
+
+  for(int i = 0; i < MAX_HITS; i++) {
+    float ht = uHitTime[i];
+    float elapsed = uTime - ht;
+
+    // isActive: slot valid AND within lifetime
+    // 用 step() 来判断是否有效
+    float isActive = step(0.0, ht) * step(0.0, elapsed) * step(elapsed, uHitDuration);
+
+    // Geodesic distance on the sphere surface (radians)
+    float dist = acos(clamp(dot(normPos, normalize(uHitPos[i])), -1.0, 1.0));
+
+    // Expanding ring — capped at uHitMaxRadius, fades as it reaches it
+    float ringR = min(elapsed * uHitRingSpeed, uHitMaxRadius);
+    float noiseD = snoise(normPos * 5.0 + vec3(elapsed * 2.0)) * 0.05;
+    float ring = smoothstep(uHitRingWidth, 0.0, abs(dist + noiseD - ringR));
+    float fade = 1.0 - smoothstep(uHitDuration * 0.5, uHitDuration, elapsed);
+    float radialFade = 1.0 - smoothstep(uHitMaxRadius * 0.75, uHitMaxRadius, ringR);
+    ringContrib += ring * fade * radialFade * isActive;
+
+      // Hex highlight: cells within impact radius flash on impact
+    float zone = smoothstep(uHitImpactRadius, 0.0, dist);
+    float zoneFade = 1.0 - smoothstep(0.0, uHitDuration * 0.35, elapsed);
+    hexHitBoost += zone * zoneFade * isActive;
+  }
+
+  ringContrib = min(ringContrib, 2.0);
+  hexHitBoost = min(hexHitBoost, 1.0);
+
   // ── Combine ───────────────────────────────────────────────────────────────
   vec3 lColor = lifeColor(uLife);
 
-  float intensity = hex * (0.3 + fresnel * 0.7) + fresnel * 0.4 + flash;
+  float effectiveHexOpacity = (uHexOpacity + hexHitBoost * uHitIntensity) * uShowHex;
+  float intensity = hex * effectiveHexOpacity * (0.3 + fresnel * 0.7) + fresnel * 0.4 + flash * uShowHex;
 
   vec3 shieldColor = lColor * intensity * 2.0;
-  shieldColor += lColor * (flowNoise * fresnel);
+  shieldColor += lColor * (flowNoise * fresnel * uFlowIntensity);
+  // 击中圆环
+  shieldColor += lColor * ringContrib * uHitIntensity;
 
   vec3 edgeColor = mix(uNoiseEdgeColor, lColor, 1.0 - uLife);
   vec3 edgeGlow = edgeColor * revealEdge * uNoiseEdgeIntensity;
