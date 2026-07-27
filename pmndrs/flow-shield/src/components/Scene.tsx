@@ -7,7 +7,7 @@ function Scene() {
       <ambientLight intensity={0.4} />
       <directionalLight position={[5, 8, 3]} intensity={1.5} castShadow />
 
-      <Shield />
+      <Shield posYOverride={0} />
 
       {/* Tells R3F these are the default controls for the camera */}
       <OrbitControls makeDefault />
