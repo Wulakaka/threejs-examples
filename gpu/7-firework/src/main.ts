@@ -107,7 +107,7 @@ const from = new THREE.Vector3(0, -2, 0);
 // axesHelper.position.copy(from);
 // scene.add(axesHelper);
 
-const geometry = new THREE.IcosahedronGeometry(1, 15);
+const geometry = new THREE.IcosahedronGeometry(1, 5);
 
 const positionArray = geometry.getAttribute("position").array;
 const count = geometry.getAttribute("position").count;
@@ -332,7 +332,7 @@ const createFirework = (
 
       const explodingColor = vec4(baseColor, alpha).toVar();
       const explodingLuminance = luminance(explodingColor.rgb);
-      explodingColor.assign(explodingColor.div(explodingLuminance).mul(1.1));
+      explodingColor.assign(explodingColor.div(explodingLuminance).mul(1.05));
 
       return mix(shootingColor, explodingColor, progress.step(0.4));
     }
@@ -385,7 +385,7 @@ const createRandomFirework = () => {
     Math.random(),
     (Math.random() - 0.5) * 2
   );
-  const size = 0.05 + Math.random() * 0.05;
+  const size = 0.2 + Math.random() * 0.05;
 
   const texture = textures[Math.floor(Math.random() * textures.length)];
 
