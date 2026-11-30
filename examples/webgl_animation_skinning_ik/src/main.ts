@@ -70,6 +70,7 @@ async function init() {
   scene.add(ambientLight);
 
   const dracoLoader = new DRACOLoader();
+  dracoLoader.setDecoderPath("/jsm/libs/draco/gltf/");
   const gltfLoader = new GLTFLoader();
   gltfLoader.setDRACOLoader(dracoLoader);
 
