@@ -88,6 +88,7 @@ async function init() {
   scene.add(gltf.scene);
 
   const targetPosition = OOI.sphere!.position.clone(); // for orbit controls
+  // 将 sphere 变为 hand_l 的子对象，并保持变换
   OOI.hand_l!.attach(OOI.sphere!);
 
   // mirror sphere cube-camera
@@ -99,6 +100,7 @@ async function init() {
   });
   OOI.sphere!.material = mirrorSphereMaterial;
 
+  // todo 为什么还要添加一遍？注释了没有影响
   OOI.kira!.add(OOI.kira!.skeleton.bones[0]);
   const iks = [
     {
